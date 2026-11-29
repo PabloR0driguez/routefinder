@@ -201,9 +201,14 @@ class MTVRPContextEmbeddingCurrentVehicle(MTVRPContextEmbeddingRouteFinder):
 class MTVRPContextEmbeddingFleet(MTVRPContextEmbeddingRouteFinder):
     #inherits from MTVRPContextEmbeddingRouteFinder
     #inherit context features and methods
-    def __init__(self, embed_dim=128, default_remain_dist=10):
-        EnvContext.__init__(self, embed_dim=embed_dim, step_context_dim=embed_dim + 3+ embed_dim)
+    def __init__(self, embed_dim=128, default_remain_dist=10, include_remaining_vehicles=False,):
+        EnvContext.__init__(self, embed_dim=embed_dim, step_context_dim=embed_dim + 3+ embed_dim+ int(include_remaining_vehicles) )
+        #include_remaining_vehicles was incorporated after further feedback, so adding it
+        #in a way that wont destroy previous results
         self.default_remain_dist = default_remain_dist
+        self.include_remaining_vehicles = include_remaining_vehicles
+        self.default_remain_dist = default_remain_dist
+        self.fleet_encoder = EchoVehicleEncoder(embed_dim=embed_dim)
         #embed_dim has current node embeddings, 
         #+3 is for availale capacity, current time, remaining distance, same as in RouteFinderContextEmbedding
         #+2 is for relative speed and relative capacity
@@ -261,9 +266,20 @@ class MTVRPContextEmbeddingFleet(MTVRPContextEmbeddingRouteFinder):
         fleet_context = self._fleet_embedding(
             vehicle_features, remaining, embeddings, td
         )
+        #append the learned vector to RouteFinder's three original features
+        #return torch.cat((existing_context, fleet_context), dim=-1)
+        if self.include_remaining_vehicles:
+            #count the active and unused vehicles using
+            #remaining, 
+            #which already marks the active and unused vehicles within each instance budget
+            remaining_vehicles = remaining.sum(dim=-1, keepdim=True).to(dtype=existing_context.dtype)
+            #normalize by customer count
+            num_customers = td["locs"].shape[-2] - 1
+            remaining_vehicles = remaining_vehicles / num_customers
 
-        # Append the learned vector to RouteFinder's three original features.
-        return torch.cat((existing_context, fleet_context), dim=-1)
+            return torch.cat(
+                (existing_context, fleet_context, remaining_vehicles), dim=-1,)
+
 
     def _fleet_embedding(self, vehicle_features, remaining, embeddings, td):
         batch_shape = vehicle_features.shape[:-2] #keeping dims: instance dim and start dim

@@ -56,7 +56,8 @@ import pickle
 #import also some functions from run_fleet_size_only.py so to not re do them
 from rl4co.data.utils import load_npz_to_tensordict
 from routefinder.data.utils import get_dataloader
-from run_fleet_size_only import test, count_vehicles_used
+#from run_fleet_size_only import test, count_vehicles_used
+from run_fleet_size_only import (test, count_vehicles_used, calculate_fleet_budget,)
 
 # Load data into env
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -101,6 +102,8 @@ def main(
     eval_batch_size=4,
     run_id=1,
     save_results=True,
+    budget_mode="fixed",
+    fleet_slack=1,
 ):
     if "rf" in model_type:
         if "moe" in model_type:
@@ -156,22 +159,21 @@ def main(
     td_all = td_test.clone()
     num_customers = td_all["locs"].shape[-2] - 1
     stored_fleet_size = td_all["vehicle_capacities"].shape[-1]
-    for key in ("vehicle_capacities", "vehicle_speeds"):
-        td_all[key] = td_all[key][:, :fleet_size].clone()
-    td_all["num_vehicles"] = torch.full_like(td_all["num_vehicles"], fleet_size)
 
-    # On a test no solution was found, this mini section will eval capacities
-    capacities = td_all["vehicle_capacities"]
-    print("Total demand:",
-          td_all["demand_linehaul"].sum(-1).tolist(), flush=True)
-    print("Total fleet capacity:",
-          capacities.sum(-1).tolist(), flush=True)
-    print("Both capacity types present:",
-          (capacities.min(dim=-1).values
-           < capacities.max(dim=-1).values).tolist(), flush=True)
-    #-------
-    reference_size = max(num_customers, fleet_size)
-    repeats = (reference_size + fleet_size - 1) // fleet_size
+    ### --- ###
+    td_all["num_vehicles"] = calculate_fleet_budget(td_all, mode=budget_mode, fleet_size=fleet_size,  slack=fleet_slack,)
+
+    budget_label = (
+        str(fleet_size)
+        if budget_mode == "fixed"
+        else (
+            f"LB+{fleet_slack} "
+            f"(min {td_all['num_vehicles'].min().item()}, "
+            f"max {td_all['num_vehicles'].max().item()})"))
+
+    #provide enough vehicles for the unrestricted reference
+    reference_size = max(num_customers, int(td_all["num_vehicles"].max().item()) )
+    ### --- ###
 
     dataloader = get_dataloader(td_all, batch_size=eval_batch_size)
     start = time.time()
@@ -203,22 +205,41 @@ def main(
             )
         constrained_results.append(o)
 
+
+        ### --- ###
         # UNCONSTRAINED: repeat the whole fleet instead of vehicle 0.
+        #repeat each instance's own available fleet in its existing order
+        # make a repeting index so as to keep generating vehicles 
+        #like the ones used in the constrained scenario
+        reference_indices = (
+            torch.arange(
+                reference_size,
+                device=source_batch["vehicle_capacities"].device,
+            )[None, :]
+            % source_batch["num_vehicles"].reshape(-1, 1)
+        )
+
         unconstrained_batch = source_batch.clone()
         for key in ("vehicle_capacities", "vehicle_speeds"):
             unconstrained_batch.set(
                 key,
-                source_batch[key]
-                .repeat(1, repeats)[:, :reference_size]
-                .clone(),
+                source_batch[key].gather(1, reference_indices).clone(),
             )
+        ### --- ###
+
+        #we give the reference uncon run the full expanded vehicle budget
         unconstrained_batch.set(
             "num_vehicles",
-            torch.full_like(source_batch["num_vehicles"], reference_size),
-        )
+            torch.full_like(
+                source_batch["num_vehicles"], reference_size),)
+        print("Const budgts:", source_batch["num_vehicles"].reshape(-1).cpu().tolist(), flush=True,)
+        print("Ref budgts:", unconstrained_batch["num_vehicles"].reshape(-1).cpu().tolist(), flush=True,)
+
 
         td_check_uncon = env_unconstrained.reset(unconstrained_batch).to(device)
         td_uncon = td_check_uncon.clone()
+
+
 
         o_uncon = test(policy, td_uncon, env_unconstrained,num_augment=8, num_starts=None, device=device,)
 
@@ -251,7 +272,14 @@ def main(
     constrained_successes = int(constrained_solved.sum().item())
     unconstrained_successes = int(unconstrained_solved.sum().item())
 
-    exceeded_per_instance= (vehicle_counts[unconstrained_solved] > fleet_size).float().mean().item()  if unconstrained_successes else None#bools need to be float before mean
+    #exceeded_per_instance= (vehicle_counts[unconstrained_solved] > fleet_size).float().mean().item()  if unconstrained_successes else None#bools need to be float before mean
+    fleet_budgets = td_all["num_vehicles"].reshape(-1).to(vehicle_counts.device)
+    exceeded = (vehicle_counts[unconstrained_solved]  > fleet_budgets[unconstrained_solved]  )
+    violations = int(exceeded.sum().item())
+
+    exceeded_per_instance = (violations / unconstrained_successes  if unconstrained_successes  else None)
+    
+    
     constrained_cost= -constrained_rewards[constrained_solved].mean().item()  if constrained_successes else None
     unconstrained_cost= -unconstrained_rewards[unconstrained_solved].mean().item()   if unconstrained_successes else None
     constrained_cost_both = unconstrained_cost_both = masking_penalty = None
@@ -272,7 +300,7 @@ def main(
 
     print(
         f"DUAL_FLEET_{problem.upper()} | "
-        f"Budget: {fleet_size} | "
+        f"Budget: {budget_label} | "
         f"Exceed rate: {f'{exceeded_per_instance:.2%}' if exceeded_per_instance is not None else 'n/a'} | "
         f"Failures: constrained {num_instances - constrained_successes}, unconstrained {num_instances - unconstrained_successes} | "
         f"Masking penalty: {f'{masking_penalty:.2%}' if masking_penalty is not None else 'n/a'} | "
@@ -280,6 +308,7 @@ def main(
     )
 
     dataset_name = f"DUAL_FLEET_{problem.upper()}"
+
     results[dataset_name] = {
         "cost": constrained_cost,
         "unconstrained_cost": unconstrained_cost,
@@ -288,7 +317,12 @@ def main(
         "constrained_failures": num_instances - constrained_successes,
         "unconstrained_failures": num_instances - unconstrained_successes,
         "evaluation_time": inference_time,
+        "instances": num_instances,
+        "violations": violations,
+        "paired_instances": int(common_solved.sum().item()),
+        "fleet_budgets": fleet_budgets.cpu().tolist(),
     }
+
 
 
     #unlike homogeneous, will keep the foresight to save as csv as we run
@@ -298,8 +332,13 @@ def main(
         row = {
             "problem": problem.upper(), "stage": stage,
             "run_id": run_id,
-            "fleet_budget": fleet_size, "instances": num_instances,
-            "violations": int((vehicle_counts[unconstrained_solved] > fleet_size).sum().item()),
+            "budget_mode": budget_mode,
+            "fleet_budget": fleet_size if budget_mode == "fixed" else None,
+            "fleet_slack": fleet_slack if budget_mode == "lower_bound" else None,
+            "budget_min": int(fleet_budgets.min().item()),
+            "budget_max": int(fleet_budgets.max().item()),
+            "instances": num_instances,
+            "violations": violations,
             "unconstrained_solved": unconstrained_successes,
             "constrained_solved": constrained_successes,
             "paired_instances": int(common_solved.sum().item()),
@@ -317,22 +356,29 @@ def main(
         os.makedirs(savedir, exist_ok=True)
 
         checkpoint_name = os.path.splitext(os.path.basename(path))[0]
+        budget_tag = (
+            f"fleet{fleet_size}"
+            if budget_mode == "fixed"
+            else f"lower_bound_slack{fleet_slack}"
+        )
+
         filename = (
             f"{checkpoint_name}_{problem}_{stage}"
-            f"_fleet{fleet_size}_n{num_instances}_run{run_id}.pkl"
+            f"_{budget_tag}_n{num_instances}_run{run_id}.pkl"
         )
 
         with open(savedir + filename, "wb") as file:
             pickle.dump(results, file)
 
         with open(
-            savedir + "dual_fleet_results.csv",
+            savedir + f"dual_fleet_results_{budget_tag}.csv",
             "a", newline="", encoding="utf-8"
         ) as file:
             writer = csv.DictWriter(file, fieldnames=list(row))
             if file.tell() == 0:
                 writer.writeheader()
             writer.writerow(row)
+    return results
 
 if __name__ == "__main__":
     import argparse
@@ -346,6 +392,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--datasets", type=str, required=True)
     parser.add_argument("--fleet_size", type=int, default=100)
+    parser.add_argument("--budget_mode",choices=["fixed", "lower_bound"],  default="fixed",  )
+    parser.add_argument("--fleet_slack", type=int, default=1)
     parser.add_argument("--num_instances", type=int, default=100)
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--num_runs", type=int, default=1)
@@ -368,4 +416,6 @@ if __name__ == "__main__":
             eval_batch_size=args.batch_size,
             run_id=i + 1,
             save_results=args.save_results,
+            budget_mode=args.budget_mode,
+            fleet_slack=args.fleet_slack,
         )

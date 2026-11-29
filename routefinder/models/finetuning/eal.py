@@ -21,7 +21,8 @@ def _copy_projection(source, destination):
 
 
 
-
+#context_embedding_kwargs dictionary that will include include_remaining_vehicles as true or false
+#dictionary in case there are further requirements
 def efficient_adapter_layers(
     model,
     init_embedding_cls=MTVRPInitEmbeddingFull,
@@ -30,6 +31,7 @@ def efficient_adapter_layers(
     context_embedding_num_new_feats=3,
     adapter_only=False,
     new_features_only=False, train_fleet_encoder=False,
+    context_embedding_kwargs=None,
 ):
     """Efficient Active Layers.
     Keep the model the same, replace the embeddings with new zero-padded
@@ -80,9 +82,7 @@ def efficient_adapter_layers(
     if context_embedding_cls is not None:
         context_embedding_old = deepcopy( policy.decoder.context_embedding)
 
-        context_embed_new = context_embedding_cls(
-            embed_dim=embed_dim
-        )
+        context_embed_new = context_embedding_cls(embed_dim=embed_dim, **(context_embedding_kwargs or {}),) #pass the elements of the dict as params
         _copy_projection(context_embedding_old.project_context, context_embed_new.project_context,)
 
         policy_new.decoder.context_embedding = context_embed_new

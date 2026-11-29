@@ -236,7 +236,7 @@ def main(args):
     model = load_from_checkpoint_no_setup(RouteFinderBase, args.checkpoint).to(device)
     
     num_new_features = (
-        model.policy.decoder.context_embedding.embed_dim
+        model.policy.decoder.context_embedding.embed_dim + int(args.remaining_vehicles)
         if args.fleet_context else 2
     )
     context_cls = (
@@ -260,6 +260,10 @@ def main(args):
         adapter_only=True,
         new_features_only=True,
         train_fleet_encoder=args.fleet_context,
+        context_embedding_kwargs=(
+            {"include_remaining_vehicles": args.remaining_vehicles}
+            if args.fleet_context else None
+        ),
     )
 
     # Keep normalization statistics fixed. Training below explicitly samples routes.
@@ -508,6 +512,7 @@ if __name__ == "__main__":
     # Start with the original RouteFinder EAL learning rate.
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--fleet_context", action="store_true")
+    parser.add_argument("--remaining_vehicles", action="store_true", help="Include active and unused vehicle count in the fleet context",)
     parser.add_argument("--output_dir", default="results_hypothesis/heterogeneous", help="Where to save run folders",)
     parser.add_argument("--all_variants",action="store_true", help="train and val the eight used variants, not only CVRP",
 )

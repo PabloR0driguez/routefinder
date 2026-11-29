@@ -1,5 +1,3 @@
-print("Script started", flush=True)
-#taking too long, debug
 import argparse
 import os
 import pickle
@@ -144,57 +142,42 @@ def count_vehicles_used(actions):
     return vehicle_counts
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--checkpoint", type=str, required=True, help="Path to the model checkpoint"
-    )
-    parser.add_argument(
-        "--problem",
-        type=str,
-        default="all",
-        help="Problem name: cvrp, vrptw, etc. or all",
-    )
-    parser.add_argument(
-        "--size",
-        type=int,
-        default=100,
-        help="Problem size: 50, 100, for automatic loading",
-    )
-    parser.add_argument(
-        "--datasets",
-        help="Path to one saved homogeneous test dataset",
-        default=None,
-    )
-    parser.add_argument("--batch_size", type=int, default=1000)
-    parser.add_argument("--device", type=str, default="cuda")
-    parser.add_argument(
-        "--remove-mixed-backhaul",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Remove mixed backhaul instances. Use --no-remove-mixed-backhaul to keep them.",
-    )
-    parser.add_argument(
-        "--save-results",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Save results to results/main/{size}/{checkpoint",
-    )
-    # ---> New parses for new attributes
-    parser.add_argument("--fleet_size", type=int, default=5)
-    parser.add_argument("--min_speed", type=float, default=0.5)
-    parser.add_argument("--max_speed", type=float, default=1.5)
-    parser.add_argument("--min_capacity_factor", type=float, default=0.5)
-    parser.add_argument("--max_capacity_factor", type=float, default=1.5)
-    parser.add_argument("--num_instances", type=int, default=1000, help="number of saved instances")
-    #parser.add_argument("--num_depots",type=int, default=1,)
-    # <---
-    # Use load_from_checkpoint with map_location, which is handled internally by Lightning
-    # Suppress FutureWarnings related to torch.load and weights_only
-    warnings.filterwarnings("ignore", message=".*weights_only.*", category=FutureWarning)
+def calculate_fleet_budget(instances, mode="fixed", fleet_size=5, slack=1):
+    capacities = instances["vehicle_capacities"]
 
-    opts = parser.parse_args()
+    if mode == "fixed":
+        budgets = torch.full_like(instances["num_vehicles"], fleet_size, dtype=torch.long)
 
+    elif mode == "lower_bound":
+        if slack < 0:
+            raise ValueError("fleet_slack must be >= 0")
+
+        #in the case of backhaul we dont need to consider linehauld+backhaul only the max
+        delivery = instances["demand_linehaul"].double().sum( dim=-1, keepdim=True)
+        pickup = instances["demand_backhaul"].double().sum(dim=-1, keepdim=True)
+        required_capacity = torch.maximum(delivery, pickup)
+
+        #accumulate capacities
+        cumulative_capacity = capacities.double().cumsum(dim=-1)
+
+        #at covered we defined the vehicle index where cap is sufficent
+        covered = cumulative_capacity >= required_capacity
+
+        #count vehicles before capacity coverage, then include the next one.
+        lower_bound = (~covered).sum(dim=-1, keepdim=True) + 1 #index adjustment
+        budgets = (lower_bound + slack).reshape_as(instances["num_vehicles"])
+
+    else:
+        raise ValueError(f"Unknown budget mode")
+
+    if ((budgets < 1) | (budgets > capacities.shape[-1])).any().item():
+        raise ValueError(
+            "budget must fit within the saved vehicle pool.")
+
+    return budgets
+
+def main(opts):
+    print("Script started", flush=True)
     if "cuda" in opts.device and torch.cuda.is_available():
         device = torch.device("cuda:0")
     else:
@@ -268,8 +251,23 @@ if __name__ == "__main__":
         td_all = load_npz_to_tensordict(opts.datasets)
         td_all = td_all[:opts.num_instances]
         # we want traceability, so load a generated dataset of instances
-        td_all["num_vehicles"] = torch.full_like(td_all["num_vehicles"],  opts.fleet_size,) #overwrite with the fleet size
+        #td_all["num_vehicles"] = torch.full_like(td_all["num_vehicles"],  opts.fleet_size,) #overwrite with the fleet size
+        td_all["num_vehicles"] = calculate_fleet_budget(
+            td_all,
+            mode=opts.budget_mode,
+            fleet_size=opts.fleet_size,
+            slack=opts.fleet_slack,
+        )
 
+        budget_label = (
+            str(opts.fleet_size)
+            if opts.budget_mode == "fixed"
+            else (
+                f"LB+{opts.fleet_slack} "
+                f"(min {td_all['num_vehicles'].min().item()}, "
+                f"max {td_all['num_vehicles'].max().item()})"
+            )
+        )
 
         num_customers = td_all["locs"].shape[-2] - 1
         stored_fleet_size = td_all["vehicle_speeds"].shape[-1]
@@ -331,12 +329,21 @@ if __name__ == "__main__":
         constrained_successes = int(constrained_solved.sum().item())
         unconstrained_successes = int(unconstrained_solved.sum().item())
 
-        exceeded_per_instance= (vehicle_counts[unconstrained_solved] > opts.fleet_size).float().mean().item()  if unconstrained_successes else None#bools need to be float before mean
+        #exceeded_per_instance= (vehicle_counts[unconstrained_solved] > opts.fleet_size).float().mean().item()  if unconstrained_successes else None#bools need to be float before mean
+        #before every solution was compared with the same budget
+        #now each solution is compared with its instance’s budget
+        #the dataset order matches result order because the loader doesnt reshuffle
+        fleet_budgets = td_all["num_vehicles"].reshape(-1).to(vehicle_counts.device)
+        exceeded = (vehicle_counts[unconstrained_solved]> fleet_budgets[unconstrained_solved])
+        violations = int(exceeded.sum().item())
+        exceeded_per_instance = (violations / unconstrained_successes  if unconstrained_successes else None )
+        
         constrained_cost= -constrained_rewards[constrained_solved].mean().item()  if constrained_successes else None
         unconstrained_cost= -unconstrained_rewards[unconstrained_solved].mean().item()   if unconstrained_successes else None
         common_solved = constrained_solved & unconstrained_solved
         #we need common_solved and the two paired averages
         #None when there are no shared successes or the reference cost is zero, because the percentage is undefined.
+        masking_penalty = None
         if common_solved.any().item():
             constrained_cost_both= -constrained_rewards[common_solved].mean().item()
             unconstrained_cost_both= -unconstrained_rewards[common_solved].mean().item()
@@ -351,7 +358,7 @@ if __name__ == "__main__":
 
         print(
             f"FLEET_SIZE_ONLY_{problem.upper()} | "
-            f"Budget: {opts.fleet_size} | "
+            f"Budget: {budget_label} | "
             f"Exceed rate: {f'{exceeded_per_instance:.2%}' if exceeded_per_instance is not None else 'n/a'} | "
             f"Failures: constrained {num_instances - constrained_successes}, unconstrained {num_instances - unconstrained_successes} | "
             f"Masking penalty: {f'{masking_penalty:.2%}' if masking_penalty is not None else 'n/a'} | "
@@ -367,6 +374,16 @@ if __name__ == "__main__":
             "constrained_failures": num_instances - constrained_successes,
             "unconstrained_failures": num_instances - unconstrained_successes,
             "evaluation_time": inference_time,
+
+            "budget_mode": opts.budget_mode,
+            "fleet_budget": (opts.fleet_size if opts.budget_mode == "fixed" else None ),
+            "fleet_slack": (opts.fleet_slack if opts.budget_mode == "lower_bound" else None),
+            #one budget per instance in dataset order
+            "fleet_budgets": fleet_budgets.cpu().tolist(),
+            "instances": num_instances,
+            "violations": violations,
+            "paired_instances": int(common_solved.sum().item()),
+            "dataset": opts.datasets,
         }
 
         if opts.save_results:
@@ -374,4 +391,68 @@ if __name__ == "__main__":
             checkpoint_name = opts.checkpoint.split("/")[-1].split(".")[0]
             savedir = f"results/main/{opts.size}/"
             os.makedirs(savedir, exist_ok=True)
-            pickle.dump(results, open(savedir + checkpoint_name + ".pkl", "wb"))
+
+            #we use separate file names for the new budget configs
+            suffix = ("" if opts.budget_mode == "fixed" else f"_lower_bound_slack{opts.fleet_slack}")
+            with open(
+                savedir + checkpoint_name + suffix + ".pkl", "wb"
+            ) as file:
+                pickle.dump(results, file)
+    return results
+
+
+
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--checkpoint", type=str, required=True, help="Path to the model checkpoint"
+    )
+    parser.add_argument(
+        "--problem",
+        type=str,
+        default="all",
+        help="Problem name: cvrp, vrptw, etc. or all",
+    )
+    parser.add_argument(
+        "--size",
+        type=int,
+        default=100,
+        help="Problem size: 50, 100, for automatic loading",
+    )
+    parser.add_argument(
+        "--datasets",
+        help="Path to one saved homogeneous test dataset",
+        default=None,
+    )
+    parser.add_argument("--batch_size", type=int, default=1000)
+    parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument(
+        "--remove-mixed-backhaul",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Remove mixed backhaul instances. Use --no-remove-mixed-backhaul to keep them.",
+    )
+    parser.add_argument(
+        "--save-results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save results to results/main/{size}/{checkpoint",
+    )
+    # ---> New parses for new attributes
+    parser.add_argument("--fleet_size", type=int, default=5)
+    parser.add_argument("--budget_mode",  choices=["fixed", "lower_bound"], default="fixed",) #after feedback we incorporate new budget mode
+    parser.add_argument("--fleet_slack", type=int, default=1)
+    parser.add_argument("--min_speed", type=float, default=0.5)
+    parser.add_argument("--max_speed", type=float, default=1.5)
+    parser.add_argument("--min_capacity_factor", type=float, default=0.5)
+    parser.add_argument("--max_capacity_factor", type=float, default=1.5)
+    parser.add_argument("--num_instances", type=int, default=1000, help="number of saved instances")
+    #parser.add_argument("--num_depots",type=int, default=1,)
+    # <---
+    # Use load_from_checkpoint with map_location, which is handled internally by Lightning
+    # Suppress FutureWarnings related to torch.load and weights_only
+    warnings.filterwarnings("ignore", message=".*weights_only.*", category=FutureWarning)
+
+    opts = parser.parse_args()

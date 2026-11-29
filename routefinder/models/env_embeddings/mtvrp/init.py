@@ -265,16 +265,26 @@ class MTVRPInitEmbeddingDual(MTVRPInitEmbeddingRouteFinder):
 
         vehicle_capacities = td["vehicle_capacities"]
         vehicle_speeds = td["vehicle_speeds"]
-        #description of the small-slow and large-fast vehicles fleet
-        #properties of the dual fleet
-        small_capacity = vehicle_capacities.min(dim=-1, keepdim=True, ).values
-        small_speed = vehicle_speeds.min(dim=-1, keepdim=True, ).values
-        large_capacity = vehicle_capacities.max(dim=-1, keepdim=True, ).values
-        large_speed = vehicle_speeds.max(dim=-1, keepdim=True, ).values
+        #now create an index for each vehicle, with vehicle_capacities.shape[-1] we get num of vehicles
+        #with vehicle_capacities[..., :1] we rearrange the budgets as  [instances, 1]
+        #so available is shaped [instances, stored vehicles]
+        vehicle_indices = torch.arange(vehicle_capacities.shape[-1], device=vehicle_capacities.device,)
+        available = vehicle_indices < td["num_vehicles"].reshape_as(vehicle_capacities[..., :1])
 
+        ### ---- ### 
+        # Exclude vehicles outside each instance's budget from the statistics.
+        #with ~available we leave out vehicles outside of budget marking them as inf
+        #.min(dim=-1) finds the minimum across vehicles
+        small_capacity = vehicle_capacities.masked_fill(
+            ~available, float("inf")).min(dim=-1, keepdim=True).values
+        small_speed = vehicle_speeds.masked_fill(
+            ~available, float("inf")).min(dim=-1, keepdim=True).values
+        large_capacity = vehicle_capacities.masked_fill(
+            ~available, -float("inf")).max(dim=-1, keepdim=True).values
+        large_speed = vehicle_speeds.masked_fill(
+            ~available, -float("inf")).max(dim=-1, keepdim=True).values
+        small_vehicle_mask = (vehicle_capacities == small_capacity) & available
 
-        # Count the vehicles belonging to each type
-        small_vehicle_mask = (vehicle_capacities == small_capacity )
 
         num_small = small_vehicle_mask.sum(dim=-1, keepdim=True, ).float()
         num_large = (td["num_vehicles"].float() - num_small)
