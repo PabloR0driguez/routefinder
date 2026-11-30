@@ -21,7 +21,9 @@ from routefinder.models.env_embeddings.mtvrp.context import (
 )
 from routefinder.models.finetuning.eal import efficient_adapter_layers
 from routefinder.models.model import RouteFinderBase
-from run_fleet_size_only import test
+
+from run_fleet_size_only import test, calculate_fleet_budget
+
 
 """Fine-tune current-vehicle or learned fleet context through EAL on continuous CVRP."""
 
@@ -46,7 +48,6 @@ from routefinder.models.env_embeddings.mtvrp.context import (
 )
 from routefinder.models.finetuning.eal import efficient_adapter_layers
 from routefinder.models.model import RouteFinderBase
-from run_fleet_size_only import test
 
 VARIANTS = ["cvrp", "ovrp", "vrpb", "vrpl", "ovrpb", "ovrpl", "vrpbl", "ovrpbl"]
 
@@ -101,11 +102,7 @@ def save_run(folder, context, num_new_features, step, config, metrics):
 
 
 def limit_fleet(instances, fleet_size):
-    #enforcing the fleet limit out of the fleet pool, fleet pool simulates unconstrained
-    for key in ("vehicle_capacities", "vehicle_speeds"):
-        instances[key] = instances[key][:, :fleet_size].clone()
-    instances["num_vehicles"] = torch.full_like(instances["num_vehicles"], fleet_size)
-
+    instances["num_vehicles"] = calculate_fleet_budget(instances, mode=args.budget_mode, fleet_size=args.fleet_size,  slack=args.fleet_slack,)
 
 def validation_rewards(policy, env, instances, batch_size):
     rewards = []
@@ -200,10 +197,9 @@ def main(args):
     num_customers = td_val["cvrp"]["locs"].shape[-2] - 1 #cvrp is only working as a reference, take second to last dim, number of nodes -1 (depo)
     #pool_size = td_val["vehicle_capacities"].shape[-1]
     pool_size = td_val["cvrp"]["vehicle_capacities"].shape[-1]
-    if not 1 <= args.fleet_size <= pool_size:
-        raise ValueError(f"fleet_size must be between 1 and {pool_size}.")
+
     for instances in td_val.values():
-        limit_fleet(instances, args.fleet_size)
+        limit_fleet(instances, args)
 
     generators = {
         problem: MTVRPGenerator(
@@ -245,10 +241,6 @@ def main(args):
         )
 
 
-    num_new_features = (
-        model.policy.decoder.context_embedding.embed_dim
-        if args.fleet_context else 2
-    )
     
     model = efficient_adapter_layers(
         model,
@@ -372,7 +364,7 @@ def main(args):
         #train_batch = generator([16])
         #go for each variant
         train_batch = torch.cat([generators[problem]([instances_per_variant]) for problem in variants], dim=0)
-        limit_fleet(train_batch, args.fleet_size)
+        limit_fleet(train_batch, args)
         td_train = env.reset(train_batch).to(device)
 
         out = policy(
@@ -504,7 +496,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", default="checkpoints/100/rf-transformer.ckpt")
     parser.add_argument("--datasets", required=True, help="Continuous-fleet CVRP validation NPZ")
-    parser.add_argument("--fleet_size", type=int, required=True)
+    parser.add_argument("--fleet_size", type=int,  default=29)
+
+    parser.add_argument("--budget_mode", choices=["fixed", "lower_bound"], default="fixed", )
+    parser.add_argument("--fleet_slack", type=int, default=0)
     parser.add_argument("--num_instances", type=int, default=100)
     parser.add_argument("--batch_size", type=int, default=4, help="Validation batch size")
     # Use a fixed update budget to keep this CVRP pilot bounded.

@@ -14,6 +14,7 @@ from run_eal_heterogeneous import main as run_heterogeneous
 
 
 repo = Path(__file__).resolve().parent
+output_root = repo / "results_hypothesis/slack_sweep"
 python = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 checkpoint = (repo / "checkpoints/100/rf-transformer.ckpt").as_posix()   #as_posix() makes a path a string
 dataset_root = repo / "generated_datasets/output"
@@ -31,7 +32,8 @@ modes = {
     "continuous": run_heterogeneous,   }
 
 def main():
-    folder = repo / "results_hypothesis/slack_sweep"
+    #folder = repo / "results_hypothesis/slack_sweep"
+    folder = output_root
     folder.mkdir(parents=True, exist_ok=True)
     report_path = folder / f"summary_{datetime.now():%Y%m%d_%H%M%S_%f}.txt"
     print(f"Saving summaries to: {report_path}", flush=True)
