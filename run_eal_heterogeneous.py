@@ -44,6 +44,15 @@ from run_fleet_size_only import (test,  count_vehicles_used, calculate_fleet_bud
 # Load data into env
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+###########################--------------------------########################
+from routefinder.models.env_embeddings.mtvrp.context import (
+    MTVRPContextEmbeddingCurrentVehicle,
+    MTVRPContextEmbeddingFleet,
+)
+from routefinder.models.finetuning.eal import efficient_adapter_layers
+###########################--------------------------########################
+
+
 # Load checkpoint
 
 # Before loading checkpoint we need to modify the loader
@@ -69,6 +78,11 @@ def load_from_checkpoint_no_setup(
     # The new environment and datasets will be initialized later
     return model
 
+
+#modes: 
+# original: no EAL additions
+# current_vehicle: EAL added for current vehicle: its capacity and speed
+# fleet_context: EAL added for fleet context, passing through a vehicle encoder
 def main(
     path,
     model_type="rf",
@@ -81,6 +95,8 @@ def main(
     fine_tune=False,
     budget_mode="fixed",
     fleet_slack=1,
+    context_mode="original",
+    remaining_vehicles=False,
 ):
 
 
@@ -106,6 +122,7 @@ def main(
         else:
             raise ValueError("Model type not recognized: {}".format(model_type))
 
+    #HERE WE ARE 
     model = model.to(device)
     print("Loading dataset...", flush=True)
     problem = os.path.basename(datasets).split("_")[0].lower()
@@ -325,10 +342,23 @@ def main(
             "dataset": datasets,
             "checkpoint": path,
         }
+        if context_mode != "original":
+            row.update({
+                "context_mode": context_mode,
+                "remaining_vehicles": remaining_vehicles,
+            })
         results[dataset_name].update(row)
 
         # Save continuous-fleet results separately from earlier experiments.
+
         savedir = f"results/heterogeneous/{location_amount}/"
+
+        if context_mode != "original":
+            mode_folder = context_mode
+            if remaining_vehicles:
+                mode_folder += "_remaining_vehicles"
+            savedir += mode_folder + "/"
+
         os.makedirs(savedir, exist_ok=True)
 
         checkpoint_name = os.path.splitext(os.path.basename(path))[0]
@@ -388,6 +418,13 @@ if __name__ == "__main__":
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+
+    parser.add_argument(
+        "--context_mode",
+        choices=["original", "current_vehicle", "fleet_context"],
+        default="original",
+    )
+    parser.add_argument("--remaining_vehicles", action="store_true")
     args = parser.parse_args()
 
     for i in range(args.num_runs):
@@ -406,4 +443,6 @@ if __name__ == "__main__":
 
             budget_mode=args.budget_mode,
             fleet_slack=args.fleet_slack,
+            context_mode=args.context_mode,
+            remaining_vehicles=args.remaining_vehicles,
         )

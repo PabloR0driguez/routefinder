@@ -89,6 +89,7 @@ def save_run(folder, context, num_new_features, step, config, metrics):
 
     fields = [
         "stage", "problem", "step", "loss", "mean_unserved", "instances", "completed",
+        "budget_min", "budget_max",
         "paired_instances", "paired_cost", "cost_change_pct", "elapsed_seconds",
     ]
 
@@ -101,7 +102,7 @@ def save_run(folder, context, num_new_features, step, config, metrics):
     temporary_metrics.replace(folder / "metrics.csv")
 
 
-def limit_fleet(instances, fleet_size):
+def limit_fleet(instances, args):
     instances["num_vehicles"] = calculate_fleet_budget(instances, mode=args.budget_mode, fleet_size=args.fleet_size,  slack=args.fleet_slack,)
 
 def validation_rewards(policy, env, instances, batch_size):
@@ -155,6 +156,7 @@ def print_comparison(before_rewards, after_rewards):
 
 
 def main(args):
+
     # This pilot uses the CVRP cost bound in the failure penalty below.
     run_started = time.perf_counter()
     # CVRP filename only to ensure the expected naming structure 
@@ -198,8 +200,21 @@ def main(args):
     #pool_size = td_val["vehicle_capacities"].shape[-1]
     pool_size = td_val["cvrp"]["vehicle_capacities"].shape[-1]
 
-    for instances in td_val.values():
+    #for instances in td_val.values():
+    #    limit_fleet(instances, args)
+
+    budget_label=(f"LB+{args.fleet_slack}" if args.budget_mode == "lower_bound"  else f"fixed {args.fleet_size}" )
+
+    for problem, instances in td_val.items():
         limit_fleet(instances, args)
+        budgets = instances["num_vehicles"]
+        print(
+            f"{problem.upper()} validation fleet budget: {budget_label} | "
+            f"min {budgets.min().item()}, max {budgets.max().item()}",
+            flush=True,
+        )
+
+
 
     generators = {
         problem: MTVRPGenerator(
@@ -297,6 +312,7 @@ def main(args):
         "stored_fleet_size": pool_size,
         "validation_instances": sum(len(instances) for instances in td_val.values()),
         "validation_instances_per_variant": {problem: len(instances) for problem, instances in td_val.items()},
+        "validation_fleet_budgets": {problem: instances["num_vehicles"].reshape(-1).cpu().tolist()  for problem, instances in td_val.items()  },
         "context_class": context_cls.__name__,
         "embed_dim": policy.decoder.context_embedding.embed_dim,
         "num_new_features": num_new_features,
@@ -346,6 +362,8 @@ def main(args):
             "step": 0,
             "instances": len(rewards),
             "completed": int(torch.isfinite(rewards).sum().item()),
+            "budget_min": int(train_batch["num_vehicles"].min().item()),
+            "budget_max": int(train_batch["num_vehicles"].max().item()),
             "elapsed_seconds": round(time.perf_counter() - run_started, 3),
         })   
     #metrics = [{... }]
@@ -404,6 +422,8 @@ def main(args):
                 "loss": loss.item(),
                 "mean_unserved": violation.float().mean().item(),
                 "instances": 16,
+                "budget_min": int(train_batch["num_vehicles"].min().item()),
+                "budget_max": int(train_batch["num_vehicles"].max().item()),
                 "elapsed_seconds": round(time.perf_counter() - run_started, 3),
             })
 
@@ -419,7 +439,9 @@ def main(args):
 
             print(
                 f"Update {step}/{args.steps} | Loss: {loss.item():.4f} | "
-                f"Mean unserved: {violation.float().mean().item():.2f}",
+                f"Mean unserved: {violation.float().mean().item():.2f} | "
+                f"Fleet budget: {train_batch['num_vehicles'].min().item()}-"
+                f"{train_batch['num_vehicles'].max().item()}",
                 flush=True,
             )
 
@@ -456,10 +478,13 @@ def main(args):
             "step": args.steps,
             "instances": len(after_rewards),
             "completed": int(torch.isfinite(after_rewards).sum().item()),
+            "budget_min": int(td_val[problem]["num_vehicles"].min().item()),
+            "budget_max": int(td_val[problem]["num_vehicles"].max().item()),
             "paired_instances": comparison["paired_instances"],
             "paired_cost": comparison["after_cost"],
             "cost_change_pct": comparison["cost_change_pct"],
             "elapsed_seconds": round(time.perf_counter() - run_started, 3),
+
         })
         comparisons.append({
             "problem": problem.upper(),
@@ -498,8 +523,8 @@ if __name__ == "__main__":
     parser.add_argument("--datasets", required=True, help="Continuous-fleet CVRP validation NPZ")
     parser.add_argument("--fleet_size", type=int,  default=29)
 
-    parser.add_argument("--budget_mode", choices=["fixed", "lower_bound"], default="fixed", )
-    parser.add_argument("--fleet_slack", type=int, default=0)
+    parser.add_argument("--budget_mode", choices=["fixed", "lower_bound"], default="lower_bound", )
+    parser.add_argument("--fleet_slack", type=int, default=1)
     parser.add_argument("--num_instances", type=int, default=100)
     parser.add_argument("--batch_size", type=int, default=4, help="Validation batch size")
     # Use a fixed update budget to keep this CVRP pilot bounded.
@@ -509,6 +534,6 @@ if __name__ == "__main__":
     parser.add_argument("--fleet_context", action="store_true")
     parser.add_argument("--remaining_vehicles", action="store_true", help="Include active and unused vehicle count in the fleet context",)
     parser.add_argument("--output_dir", default="results_hypothesis/heterogeneous", help="Where to save run folders",)
-    parser.add_argument("--all_variants",action="store_true", help="train and val the eight used variants, not only CVRP",
-)
+    parser.add_argument("--all_variants",action="store_true", help="train and val the eight used variants, not only CVRP",)
+    parser.add_argument("--context_mode", choices=["current_vehicle", "fleet_context"],  default=None, ) 
     main(parser.parse_args())

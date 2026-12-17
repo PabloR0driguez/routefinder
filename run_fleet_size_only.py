@@ -6,7 +6,7 @@ import warnings
 
 import torch
 
-import matplotlib.pyplot as plt
+#import matplotlib.pyplot as plt
 
 
 from rl4co.data.transforms import StateAugmentation

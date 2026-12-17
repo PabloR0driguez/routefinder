@@ -279,7 +279,7 @@ class MTVRPContextEmbeddingFleet(MTVRPContextEmbeddingRouteFinder):
 
             return torch.cat(
                 (existing_context, fleet_context, remaining_vehicles), dim=-1,)
-
+        return torch.cat((existing_context, fleet_context), dim=-1)
 
     def _fleet_embedding(self, vehicle_features, remaining, embeddings, td):
         batch_shape = vehicle_features.shape[:-2] #keeping dims: instance dim and start dim
