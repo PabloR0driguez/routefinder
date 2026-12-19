@@ -128,6 +128,7 @@ class MTVRPEnv(RL4COEnvBase):
         self.load_solutions = load_solutions
         self.enforce_fleet_limit = enforce_fleet_limit
         self.handle_dead_ends = handle_dead_ends
+        self.integer_cvrp_loads = integer_cvrp_loads
         self._make_spec(self.generator)
 
     def _step(self, td: TensorDict) -> TensorDict:
@@ -405,6 +406,15 @@ class MTVRPEnv(RL4COEnvBase):
         td_reset.set("action_mask", self.get_action_mask(td_reset))
         return td_reset
 
+
+    def _linehaul_fits(self, load, capacity, td):
+        # In the pilot, raw customer demands and vehicle capacities are integers.
+        # Compare in those units so normalized sums such as 0.50000006 fit 20/40.
+        if getattr(self, "integer_cvrp_loads", False):
+            scale = td["capacity_original"].reshape_as(capacity)
+            return (load * scale).round() <= (capacity * scale).round()
+        return load <= capacity
+
     #@staticmethod     # i need to let the env use different settings so not static
     def get_action_mask(self, td: TensorDict) -> torch.Tensor:
         curr_node = td["current_node"]
@@ -536,6 +546,34 @@ class MTVRPEnv(RL4COEnvBase):
         return can_visit
 
 
+
+    @staticmethod
+    def round_trip_penalty(td: TensorDict) -> torch.Tensor:
+        """Sum one hypothetical depot round trip per unserved customer.
+
+        Use the slowest normalized speed in the initially permitted prefix,
+        including vehicles already used. The generator uses symmetric distances.
+        """
+        speeds = td["vehicle_speeds"]
+        slots = torch.arange(speeds.size(-1), device=speeds.device)
+        allowed = slots < td["num_vehicles"].reshape_as(speeds[..., :1])
+        slowest = speeds.masked_fill(~allowed, torch.inf).amin(dim=-1)
+        distances = get_distance(td["locs"][..., 1:, :], td["locs"][..., :1, :])
+        unserved_distance = distances.masked_fill(td["visited"][..., 1:], 0).sum(-1)
+        return 2 * unserved_distance / slowest
+
+    # During training we need finite numerical rewards
+    def get_training_reward(self, penalty_scale: float = 1.0) -> torch.Tensor:
+        """Finite reward for all sampled trajectories, including failed ones."""
+        if not self.handle_dead_ends or getattr(self, "evaluation_result", None) is None:
+            raise RuntimeError("Run a rollout with handle_dead_ends=True first.")
+        if not np.isfinite(penalty_scale) or penalty_scale <= 0:
+            raise ValueError("penalty_scale must be finite and positive.")
+        details = self.evaluation_result
+        return -(details["route_cost"] + penalty_scale * details["round_trip_penalty"])
+
+
+
     def _get_reward(self, td: TensorDict, actions: TensorDict) -> TensorDict:
         # Append depot to actions and get sequence of locations
         #go_from = torch.cat((torch.zeros_like(actions[:, :1]), actions), dim=1)
@@ -561,6 +599,7 @@ class MTVRPEnv(RL4COEnvBase):
                 "steps": td["evaluation_steps"].clone(),
                 "route_cost": -reward, #added because we will mask to -inf for failed instances, but we need to save it for the fine tuning: what to do if unfeasible?
                 "unserved_customers": (~td["visited"][..., 1:]).sum(dim=-1),
+                "round_trip_penalty": self.round_trip_penalty(td),
             }
             reward = reward.masked_fill(td["evaluation_failed"], -float("inf"))
 

@@ -6,6 +6,11 @@ from rl4co.utils.ops import gather_by_index
 from .echo_vehicle_encoder import EchoVehicleEncoder
 
 
+#MTVRPContextEmbeddingCurrentVehicle: Min intervention with current vehicle capacity and speed
+#MTVRPContextEmbeddingFleet: ECHO-inspired vehicle encoder with optional remaining vehicle count
+#CVRPFleetContext: Previous fleet context extended with remaining fleet capacity and remaining demand
+
+
 class EnvContext(nn.Module):
     """Base class for environment context embeddings. The context embedding is used to modify the
     query embedding of the problem node of the current partial solution.
@@ -328,3 +333,32 @@ class MTVRPContextEmbeddingFleet(MTVRPContextEmbeddingRouteFinder):
         #batch_shape has instance dim and start dim, 
         # so our output has instances, starts, embeddings
         return fleet_context.reshape(*batch_shape, self.embed_dim)
+
+
+class CVRPFleetContext(MTVRPContextEmbeddingFleet):
+    """Use the existing vehicle encoder and count, plus two CVRP resource totals."""
+
+    def __init__(self, embed_dim=128, default_remain_dist=10):
+        super().__init__(
+            embed_dim=embed_dim,
+            default_remain_dist=default_remain_dist,
+            include_remaining_vehicles=True,
+        )
+        self.project_context = nn.Linear(
+            self.project_context.in_features + 2, embed_dim, bias=False
+        )
+
+    def _state_embedding(self, embeddings, td):
+        # The parent returns the original state, active vehicle embedding and count/N.
+        state = super()._state_embedding(embeddings, td)
+        capacity = td["vehicle_capacities"]
+        index = torch.arange(capacity.size(-1), device=capacity.device)
+        current = td["current_vehicle"].unsqueeze(-1)
+        unused = (index > current) & (index < td["num_vehicles"].reshape_as(current))
+        active_load = (td["vehicle_capacity"] - td["used_capacity_linehaul"]).clamp_min(0)
+        usable = active_load + capacity.masked_fill(~unused, 0).sum(-1, keepdim=True)
+        demand = td["demand_linehaul"]
+        pending = demand.masked_fill(td["visited"], 0).sum(-1, keepdim=True)
+        # A shared denominator preserves the comparison between supply and demand.
+        initial = demand.sum(-1, keepdim=True).clamp_min(torch.finfo(demand.dtype).eps)
+        return torch.cat((state, usable / initial, pending / initial), dim=-1)
