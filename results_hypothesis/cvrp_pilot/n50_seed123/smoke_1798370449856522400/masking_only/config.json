@@ -1,0 +1,41 @@
+{
+  "customers": 50,
+  "instances": 100,
+  "data_dir": "C:\\Users\\josep\\Downloads\\Important Uni Stuff\\WS26\\Code_repo\\routefinder\\generated_datasets\\output\\dual",
+  "mode": "masking_only",
+  "checkpoint": "C:\\Users\\josep\\Downloads\\Important Uni Stuff\\WS26\\Code_repo\\routefinder\\checkpoints\\50\\rf-transformer.ckpt",
+  "output_dir": "C:\\Users\\josep\\Downloads\\Important Uni Stuff\\WS26\\Code_repo\\routefinder\\results_hypothesis\\cvrp_pilot",
+  "device": "cpu",
+  "seed": 123,
+  "epochs": 2,
+  "instances_per_epoch": 4,
+  "lr": 0.0003,
+  "batch_size": 4,
+  "micro_batch_size": 2,
+  "train_starts": 2,
+  "eval_batch_size": 4,
+  "eval_starts": 2,
+  "augmentations": 1,
+  "penalty_scale": 1.0,
+  "smoke": true,
+  "torch_version": "2.13.0+cpu",
+  "fleet_mode": "two_type",
+  "data_seeds": {
+    "val": 124,
+    "test": 125
+  },
+  "slacks": [
+    0,
+    1,
+    2
+  ],
+  "training_slack": "uniform_per_instance",
+  "integer_cvrp_loads": true,
+  "budget": "ordered_capacity_lower_bound_plus_slack",
+  "training_penalty": "sum_depot_round_trips_at_slowest_permitted_speed",
+  "validation_selection": "max total completions across slacks, then min mean solved duration",
+  "context_inputs": 131,
+  "trainable_parameters": [],
+  "pretrained_projection_columns_frozen": true,
+  "evaluation_decode": "multistart_greedy"
+}

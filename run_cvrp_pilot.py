@@ -319,13 +319,14 @@ def evaluate(policy, env, data, args, split, epoch):
 
 
 def paired_comparisons(by_mode):
-    """Use the intersection of successes separately for each pair and slack."""
+    #Compare the performance of different configurations 
+    #on commonly completed instances
     comparisons = []
     for a, b in (
-        ("masking_only", "original"),
-        ("masking_only", "eal_full"),
-        ("original", "eal_full"),
-        ("eal_full", "eal_frozen"),
+        ("masking_only", "original"), #eval contribution of fine tuning
+        ("masking_only", "eal_full"), #eval contribution of adaptation 
+        ("original", "eal_full"),   #eval the effect of adding fleet info
+        ("eal_full", "eal_frozen"), #eval the effect of fine tuning the pretrained backbone
     ):
         if a not in by_mode or b not in by_mode:
             continue

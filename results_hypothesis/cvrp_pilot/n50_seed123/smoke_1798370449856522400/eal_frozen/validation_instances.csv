@@ -1,0 +1,13 @@
+mode,split,epoch,slack,instance,budget,completed,unserved,duration
+eal_frozen,val,1,0,0,10,False,1,
+eal_frozen,val,1,0,1,10,False,2,
+eal_frozen,val,1,0,2,12,False,4,
+eal_frozen,val,1,0,3,12,False,12,
+eal_frozen,val,1,1,0,11,True,0,10.171575546264648
+eal_frozen,val,1,1,1,11,True,0,12.842872619628906
+eal_frozen,val,1,1,2,13,True,0,17.363361358642578
+eal_frozen,val,1,1,3,13,False,10,
+eal_frozen,val,1,2,0,12,True,0,10.171575546264648
+eal_frozen,val,1,2,1,12,True,0,12.842872619628906
+eal_frozen,val,1,2,2,14,True,0,16.727643966674805
+eal_frozen,val,1,2,3,14,False,6,

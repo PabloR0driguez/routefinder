@@ -1,0 +1,7 @@
+mode,split,epoch,slack,instances,completed,completion_rate,mean_unserved,mean_duration,budget_min,budget_max
+eal_frozen,val,1,0,4,0,0.0,4.75,,10,12
+eal_frozen,val,1,1,4,3,0.75,2.5,13.459269841512045,11,13
+eal_frozen,val,1,2,4,3,0.75,1.5,13.247364044189453,12,14
+eal_frozen,val,2,0,4,0,0.0,4.75,,10,12
+eal_frozen,val,2,1,4,3,0.75,2.5,13.459269841512045,11,13
+eal_frozen,val,2,2,4,3,0.75,1.5,13.247364044189453,12,14

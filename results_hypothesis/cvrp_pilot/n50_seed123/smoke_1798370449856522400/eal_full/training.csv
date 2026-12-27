@@ -1,0 +1,3 @@
+epoch,instances,loss,sampled_completion_rate,mean_unserved,mean_penalty,slack_0,slack_1,slack_2,training_seconds
+1,4,-0.23490023612976074,0.75,0.375,0.31138527393341064,1,1,2,2.021
+2,4,0.6821405291557312,0.625,1.125,1.2019672393798828,1,3,0,2.123

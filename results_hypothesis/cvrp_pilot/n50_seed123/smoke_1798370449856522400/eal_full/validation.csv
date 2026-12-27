@@ -1,0 +1,7 @@
+mode,split,epoch,slack,instances,completed,completion_rate,mean_unserved,mean_duration,budget_min,budget_max
+eal_full,val,1,0,4,1,0.25,3.75,12.990888595581055,10,12
+eal_full,val,1,1,4,2,0.5,1.0,11.53438138961792,11,13
+eal_full,val,1,2,4,3,0.75,0.25,13.47752857208252,12,14
+eal_full,val,2,0,4,0,0.0,2.75,,10,12
+eal_full,val,2,1,4,3,0.75,0.5,13.766301790873209,11,13
+eal_full,val,2,2,4,3,0.75,0.25,13.632610638936361,12,14

@@ -106,6 +106,7 @@ class MTVRPEnv(RL4COEnvBase):
         solution_fname: str = "_sol_pyvrp.npz",
         enforce_fleet_limit: bool = True,
         handle_dead_ends: bool = False,
+        integer_cvrp_loads: bool = False,
         **kwargs,
     ):
         super().__init__(check_solution=check_solution, **kwargs)

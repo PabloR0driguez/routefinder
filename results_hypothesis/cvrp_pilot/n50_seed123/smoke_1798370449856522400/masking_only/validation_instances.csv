@@ -1,0 +1,13 @@
+mode,split,epoch,slack,instance,budget,completed,unserved,duration
+masking_only,val,0,0,0,10,False,1,
+masking_only,val,0,0,1,10,False,2,
+masking_only,val,0,0,2,12,False,4,
+masking_only,val,0,0,3,12,False,14,
+masking_only,val,0,1,0,11,True,0,10.171575546264648
+masking_only,val,0,1,1,11,True,0,12.84774398803711
+masking_only,val,0,1,2,13,True,0,17.363361358642578
+masking_only,val,0,1,3,13,False,13,
+masking_only,val,0,2,0,12,True,0,10.171575546264648
+masking_only,val,0,2,1,12,True,0,12.84774398803711
+masking_only,val,0,2,2,14,True,0,16.727643966674805
+masking_only,val,0,2,3,14,False,8,

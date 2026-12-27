@@ -1,0 +1,4 @@
+mode,split,epoch,slack,instances,completed,completion_rate,mean_unserved,mean_duration,budget_min,budget_max
+masking_only,val,0,0,4,0,0.0,5.25,,10,12
+masking_only,val,0,1,4,3,0.75,3.25,13.460893630981445,11,13
+masking_only,val,0,2,4,3,0.75,2.0,13.248987833658854,12,14
