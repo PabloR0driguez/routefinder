@@ -32,9 +32,48 @@ def split_path(args, split):
         )
     )
 
+# Mixed fleet correction
+
+class MixedFleetGenerator(MTVRPGenerator):
+    def _generate(self, batch_size):
+        td = super()._generate(batch_size)
+
+        scale = td["capacity_original"]
+        demand = (td["demand_linehaul"] * scale).round().long().sum(1, keepdim=True)
+        #Recover original integer demands and calculates their sum for each instance
+        caps = td["vehicle_capacities"]
+        speeds = td["vehicle_speeds"]
+        #generated vehicle capacities and speeds for each instance, 
+        #create an index for each vehicle in the pool
+        slots = torch.arange(caps.size(1), device=caps.device)
+
+        for attempt in range(1025):
+            #recalculate the slack-zero budget after each reshuffle
+            capacity = (caps * scale).round().long()
+            lower = (capacity.cumsum(1) < demand).sum(1, keepdim=True) + 1
+
+            mixed = ((slots < lower) & (caps != caps[:, :1])).any(1) #check which vehicles have different capacity from the first one
+            if mixed.all():
+                break
+            if attempt == 1024:
+                raise RuntimeError("Could not obtain a mixed fleet at slack 0.")
+
+            # Only reorder invalid rows. Each vehicle keeps its own speed.
+            order = torch.rand_like(caps[~mixed]).argsort(1)
+
+            caps[~mixed] = caps[~mixed].gather(1, order)
+            speeds[~mixed] = speeds[~mixed].gather(1, order)
+
+        td["vehicle_capacity"] = caps[:, :1].clone()
+        td["speed"] = speeds[:, :1].clone()
+
+        return td
+
+
+#
 
 def make_generator(customers):
-    return MTVRPGenerator(
+    return MixedFleetGenerator(
         num_loc=customers,
         variant_preset="cvrp",
         fleet_mode="two_type",
